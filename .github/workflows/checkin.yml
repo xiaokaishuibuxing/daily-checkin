@@ -36,3 +36,4 @@ jobs:
           EPIC_CHECKIN_URL: ${{ secrets.EPIC_CHECKIN_URL }}
           KLING_COOKIE: ${{ secrets.KLING_COOKIE }}
           KLING_CHECKIN_URL: ${{ secrets.KLING_CHECKIN_URL }}
+          BARK_KEY: ${{ secrets.BARK_KEY }}
