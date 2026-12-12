@@ -1,7 +1,7 @@
 name: daily-checkin
 on:
   schedule:
-    - cron: "5 2 * * *"
+    - cron: "5 2 * * *"   # 10:05 Beijing time (Qoder refreshes at 10:00)
   workflow_dispatch:
 jobs:
   checkin:
@@ -14,5 +14,25 @@ jobs:
       - run: python checkin.py
         env:
           WORKBUDDY_TOKEN: ${{ secrets.WORKBUDDY_TOKEN }}
+          WORKBUDDY_BASE: ${{ secrets.WORKBUDDY_BASE }}
           QODER_TOKEN: ${{ secrets.QODER_TOKEN }}
-          QODER_CHECKIN_URL: ${{ secrets.QODER_CHECKIN_URL }}
+          TRAE_TOKEN: ${{ secrets.TRAE_TOKEN }}
+          TRAE_DEVICE_ID: ${{ secrets.TRAE_DEVICE_ID }}
+          CODEARTS_AK: ${{ secrets.CODEARTS_AK }}
+          CODEARTS_SK: ${{ secrets.CODEARTS_SK }}
+          CODEARTS_SECURITY_TOKEN: ${{ secrets.CODEARTS_SECURITY_TOKEN }}
+          WPS_LINGXI_COOKIE: ${{ secrets.WPS_LINGXI_COOKIE }}
+          DUMATE_COOKIE: ${{ secrets.DUMATE_COOKIE }}
+          ASTUDIO_CREDENTIALS: ${{ secrets.ASTUDIO_CREDENTIALS }}
+          DOUBAO_COOKIE: ${{ secrets.DOUBAO_COOKIE }}
+          TELEAGENT_OPERATION_TOKEN: ${{ secrets.TELEAGENT_OPERATION_TOKEN }}
+          XIAOHUANXIONG_TOKEN: ${{ secrets.XIAOHUANXIONG_TOKEN }}
+          JIMENG_SESSIONID: ${{ secrets.JIMENG_SESSIONID }}
+          MINIMAX_TOKEN: ${{ secrets.MINIMAX_TOKEN }}
+          MINIMAX_CHECKIN_URL: ${{ secrets.MINIMAX_CHECKIN_URL }}
+          OFFICEACE_TOKEN: ${{ secrets.OFFICEACE_TOKEN }}
+          OFFICEACE_CHECKIN_URL: ${{ secrets.OFFICEACE_CHECKIN_URL }}
+          EPIC_TOKEN: ${{ secrets.EPIC_TOKEN }}
+          EPIC_CHECKIN_URL: ${{ secrets.EPIC_CHECKIN_URL }}
+          KLING_COOKIE: ${{ secrets.KLING_COOKIE }}
+          KLING_CHECKIN_URL: ${{ secrets.KLING_CHECKIN_URL }}
