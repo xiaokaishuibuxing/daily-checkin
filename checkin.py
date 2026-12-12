@@ -1,42 +1,393 @@
 #!/usr/bin/env python3
-"""Daily check-in for WorkBuddy / Qoder CN. Tokens come from env (GitHub Secrets)."""
-import os, sys, json, urllib.request, urllib.error
+"""Daily check-in framework (15 modules).
 
-def post(url, token, body=None):
-    req = urllib.request.Request(url, data=json.dumps(body or {}).encode(), method="POST",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
-                 "User-Agent": "daily-checkin/1.0"})
+Tokens come only from environment variables (GitHub Secrets).
+A module without its secret is skipped, never an error.
+Interfaces are non-public client endpoints reported by open-source
+projects; each module is marked in README as verified / pending-token /
+pending-interface. No endpoint here was tested with a real account yet.
+"""
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+UA = "daily-checkin/2.0"
+
+
+def env(name):
+    return os.environ.get(name, "").strip()
+
+
+def http(method, url, headers=None, body=None, timeout=30):
+    """Return (status, text). body: dict -> JSON, bytes/str -> raw."""
+    h = {"User-Agent": UA}
+    data = None
+    if body is not None:
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        elif isinstance(body, str):
+            data = body.encode()
+        else:
+            data = body
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.status, r.read().decode()[:500]
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")[:2000]
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()[:500]
-    except Exception as e:
+        return e.code, e.read().decode("utf-8", "replace")[:2000]
+    except Exception as e:  # network etc.
         return 0, str(e)
 
-def workbuddy():
-    token = os.environ.get("WORKBUDDY_TOKEN", "").strip()
+
+def as_json(text):
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def ok_code(code):
+    return code in (200, 201, 400, 409)  # 400/409 often = already claimed
+
+
+def generic(name, url_env, token_env, cookie=False):
+    """Configurable placeholder: POST a user-supplied URL with a token."""
+    url, token = env(url_env), env(token_env)
     if not token:
-        print("WorkBuddy: skipped (no WORKBUDDY_TOKEN secret)"); return True
-    base = os.environ.get("WORKBUDDY_BASE", "https://www.workbuddy.cn").rstrip("/")
-    code, text = post(f"{base}/v2/billing/meter/checkin-activity-status", token)
-    print(f"WorkBuddy status {code}: {text}")
-    code, text = post(f"{base}/v2/billing/meter/daily-checkin", token)
-    print(f"WorkBuddy checkin {code}: {text}")
-    return code in (200, 201, 400, 409)  # already-checked-in is not a failure
+        return "skip", f"no {token_env} secret"
+    if not url:
+        return "skip", f"interface unconfirmed; set {url_env} to enable"
+    headers = {"Cookie": token} if cookie else {"Authorization": f"Bearer {token}"}
+    code, text = http("POST", url, headers, {})
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+
+
+# --- Modules with a reported real interface (pending token verification) ---
+
+def workbuddy():
+    token = env("WORKBUDDY_TOKEN")
+    if not token:
+        return "skip", "no WORKBUDDY_TOKEN secret"
+    base = env("WORKBUDDY_BASE") or "https://copilot.tencent.com"
+    h = {"Authorization": f"Bearer {token}"}
+    code, text = http("POST", f"{base}/v2/billing/meter/checkin-activity-status", h, {})
+    print(f"  status HTTP {code}: {text[:200]}")
+    code, text = http("POST", f"{base}/v2/billing/meter/daily-checkin", h, {})
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+
 
 def qoder():
-    token = os.environ.get("QODER_TOKEN", "").strip()
+    token = env("QODER_TOKEN")
     if not token:
-        print("Qoder: skipped (no QODER_TOKEN secret)"); return True
-    # Endpoint is configurable because Qoder's claim API is not public/stable.
-    url = os.environ.get("QODER_CHECKIN_URL", "").strip()
-    if not url:
-        print("Qoder: skipped (set QODER_CHECKIN_URL secret to the claim endpoint)"); return True
-    code, text = post(url, token)
-    print(f"Qoder checkin {code}: {text}")
-    return code in (200, 201, 400, 409)
+        return "skip", "no QODER_TOKEN secret"
+    base = env("QODER_BASE") or "https://openapi.qoder.com.cn"
+    h = {"Authorization": f"Bearer {token}", "Cosy-ClientType": "10"}
+    code, text = http("GET", f"{base}/sash/api/v1/me/campaigns?forceRefresh=true", h)
+    if code != 200:
+        return "fail", f"campaigns HTTP {code}: {text[:200]}"
+    doc = as_json(text) or {}
+    items = doc.get("data", doc) if isinstance(doc, dict) else doc
+    if isinstance(items, dict):
+        items = items.get("campaigns", [])
+    if not isinstance(items, list):
+        return "fail", "unexpected campaigns response"
+    daily = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        blob = json.dumps(it, ensure_ascii=False).lower()
+        if "100" in blob and ("credit" in blob or "credits" in blob):
+            daily.append(it)
+    if not daily:
+        return "skip", "no daily-100-credits campaign listed (eligibility?)"
+    results = []
+    for it in daily:
+        cid = it.get("campaignId") or it.get("campaign_id") or it.get("id")
+        state = str(it.get("claimStatus") or it.get("claim_status") or "").upper()
+        if state == "CLAIMED":
+            results.append("already claimed")
+            continue
+        if not cid:
+            results.append("campaign without id")
+            continue
+        c, t = http("POST", f"{base}/sash/api/v1/me/campaigns/{cid}/claim", h, b"")
+        results.append(f"claim HTTP {c}: {t[:120]}")
+    return "ok", "; ".join(results)
+
+
+def trae():
+    token, device = env("TRAE_TOKEN"), env("TRAE_DEVICE_ID")
+    if not token:
+        return "skip", "no TRAE_TOKEN secret"
+    if not device:
+        return "skip", "no TRAE_DEVICE_ID secret (check-in is per-device)"
+    h = {"Authorization": f"Cloud-IDE-JWT {token}", "X-User-Region": "CN",
+         "x-device-id": device}
+    base = "https://api.trae.cn/trae/api/v2/ug/checkin_credits/"
+    body = {"req_source": int(env("TRAE_REQ_SOURCE") or 1)}
+    code, text = http("POST", base + "status", h, body)
+    print(f"  status HTTP {code}: {text[:200]}")
+    doc = as_json(text) or {}
+    data = doc.get("data") or doc.get("Result") or doc
+    if isinstance(data, dict) and data.get("checked_in") is True:
+        return "ok", "already checked in"
+    code, text = http("POST", base + "claim", h, body)
+    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {text[:200]}"
+
+
+def codearts():
+    ak, sk = env("CODEARTS_AK"), env("CODEARTS_SK")
+    if not ak or not sk:
+        return "skip", "no CODEARTS_AK/CODEARTS_SK secrets"
+    host = env("CODEARTS_HOST") or "snap-access.cn-north-4.myhuaweicloud.com"
+    prefix = (env("CODEARTS_PATH_PREFIX") or "/v1").rstrip("/")
+
+    def signed(method, path, query=None, payload=None):
+        # Huawei Cloud SDK-HMAC-SHA256 signing (documented scheme).
+        query = query or {}
+        cq = urllib.parse.urlencode(sorted(query.items()),
+                                     quote_via=urllib.parse.quote, safe="-_.~")
+        body = (json.dumps(payload, separators=(",", ":")).encode()
+                if payload is not None else b"")
+        date = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        headers = {"host": host, "content-type": "application/json",
+                   "x-sdk-date": date, "agent-type": "PromptCenter"}
+        if env("CODEARTS_SECURITY_TOKEN"):
+            headers["x-security-token"] = env("CODEARTS_SECURITY_TOKEN")
+        names = ";".join(sorted(headers))
+        canon_headers = "".join(f"{k}:{headers[k].strip()}\n" for k in sorted(headers))
+        uri = urllib.parse.quote(path, safe="/-_.~")
+        if not uri.endswith("/"):
+            uri += "/"
+        canonical = "\n".join((method, uri, cq, canon_headers, names,
+                               hashlib.sha256(body).hexdigest()))
+        to_sign = "\n".join(("SDK-HMAC-SHA256", date,
+                             hashlib.sha256(canonical.encode()).hexdigest()))
+        sig = hmac.new(sk.encode(), to_sign.encode(), hashlib.sha256).hexdigest()
+        headers["Authorization"] = (
+            f"SDK-HMAC-SHA256 Access={ak}, SignedHeaders={names}, Signature={sig}")
+        url = f"https://{host}{path}" + (f"?{cq}" if cq else "")
+        send_headers = {k: v for k, v in headers.items() if k != "host"}
+        return http(method, url, send_headers, body if method != "GET" else None)
+
+    code, text = signed("GET", f"{prefix}/ops/delivery", {"channel": "IDE"})
+    if code != 200:
+        return "fail", f"delivery HTTP {code}: {text[:200]}"
+    doc = as_json(text) or {}
+    data = doc.get("data", doc)
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return "fail", "unexpected delivery response"
+    cand = [i for i in items if isinstance(i, dict) and (
+        i.get("type") == "USER_LOGIN"
+        or (i.get("extra") or {}).get("triggerEvent") == "user.login")]
+    if len(cand) != 1:
+        return "skip", f"daily campaign not uniquely found ({len(cand)})"
+    item, cid = cand[0], cand[0].get("campaignId")
+    if item.get("status") == "CONFIRMED":
+        return "ok", "already checked in"
+    if item.get("status") == "ELIGIBLE" and item.get("claimable") is True:
+        code, text = signed("POST", f"{prefix}/ops/claim", payload={
+            "campaignId": cid, "channel": "IDE",
+            "idempotentKey": f"claim_{cid}_{int(time.time() * 1000)}"})
+        print(f"  claim HTTP {code}: {text[:200]}")
+        if code != 200:
+            return "fail", f"claim HTTP {code}"
+    code, text = signed("POST", f"{prefix}/ops/confirm", payload={"campaignId": cid})
+    return ("ok" if code == 200 else "fail"), f"confirm HTTP {code}: {text[:200]}"
+
+
+def wps_lingxi():
+    cookie = env("WPS_LINGXI_COOKIE")
+    if not cookie:
+        return "skip", "no WPS_LINGXI_COOKIE secret (wps_sid)"
+    h = {"Cookie": cookie if "=" in cookie else f"wps_sid={cookie}"}
+    code, text = http("POST",
+                      "https://lingxi.wps.cn/api/public/v1/tasks/daily_check_in/claim",
+                      h, {})
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+
+
+def dumate():
+    cookie = env("DUMATE_COOKIE")
+    if not cookie:
+        return "skip", "no DUMATE_COOKIE secret"
+    m = re.search(r"bce-user-info=([^;]+)", cookie)
+    csrf = urllib.parse.unquote(m.group(1)).strip('"') if m else ""
+    h = {"Cookie": cookie, "csrftoken": csrf}
+    base = "https://console.bce.baidu.com/api/dumate/points"
+    code, text = http("GET", f"{base}/loginBonusInfo", h)
+    print(f"  info HTTP {code}: {text[:200]}")
+    code, text = http("POST", f"{base}/loginBonus", h, {})
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+
+
+def astudio():
+    raw = env("ASTUDIO_CREDENTIALS")  # "accountId,token,ssoSessionId"
+    if not raw:
+        return "skip", "no ASTUDIO_CREDENTIALS secret (accountId,token,ssoSessionId)"
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 3:
+        return "fail", "ASTUDIO_CREDENTIALS must be accountId,token,ssoSessionId"
+    account_id, token, sso = parts
+    cookie = f"ssoSessionId={sso}; account_id={account_id}; token={token}"
+    h = {"Cookie": cookie, "clientType": "desktop",
+         "studioVersion": env("ASTUDIO_VERSION") or "1.0.0"}
+    base = "https://agent.xfyun.cn/xingchen-studio"
+    code, text = http("GET", f"{base}/client-popups/pending", h)
+    if code != 200:
+        return "fail", f"pending HTTP {code}: {text[:200]}"
+    doc = as_json(text) or {}
+    items = doc.get("data", doc) if isinstance(doc, dict) else doc
+    if isinstance(items, dict):
+        items = items.get("list") or items.get("items") or []
+    if not isinstance(items, list) or not items:
+        return "skip", "no pending daily-points popup"
+    done = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        pid = it.get("popupId") or it.get("id")
+        key = it.get("instanceKey") or it.get("instance_key")
+        if not pid:
+            continue
+        c, t = http("POST", f"{base}/client-popups/complete", h,
+                    {"popupId": pid, "instanceKey": key})
+        done.append(f"complete HTTP {c}")
+    return ("ok" if done else "skip"), "; ".join(done) or "no completable popup"
+
+
+def doubao():
+    cookie = env("DOUBAO_COOKIE")
+    if not cookie:
+        return "skip", "no DOUBAO_COOKIE secret"
+    h = {"Cookie": cookie, "Referer": "https://www.doubao.com/"}
+    code, text = http("POST", "https://www.doubao.com/alice/ug/campaign/landing/checkin",
+                      h, {})
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+
+
+def jimeng():
+    # Seedance has no own check-in; this claims Jimeng daily credits,
+    # which expire the same day. Bare sessionid may be rejected (signing).
+    sid = env("JIMENG_SESSIONID")
+    if not sid:
+        return "skip", "no JIMENG_SESSIONID secret"
+    cookie = sid if "=" in sid else f"sessionid={sid}"
+    h = {"Cookie": cookie, "Referer": "https://jimeng.jianying.com/",
+         "Origin": "https://jimeng.jianying.com"}
+    code, text = http(
+        "POST", "https://jimeng.jianying.com/commerce/v1/benefits/credit_receive",
+        h, {"time_zone": "Asia/Shanghai"})
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+
+
+def teleagent():
+    token = env("TELEAGENT_OPERATION_TOKEN")
+    if not token:
+        return "skip", "no TELEAGENT_OPERATION_TOKEN secret (~7-day validity)"
+    h = {"Cookie": token if "=" in token else f"operationToken={token}"}
+    base = ("https://agent.teleai.com.cn/meter/super-agent/user/portal"
+            "/companyStore")
+    code, text = http("GET", f"{base}/v3/checkDayTask?theme=light", h)
+    if code != 200:
+        return "fail", f"checkDayTask HTTP {code}: {text[:200]}"
+    m = re.search(r'"jump_?url"\s*:\s*"([^"]+)"', text)
+    if not m:
+        return "skip", "no claim jump_url in response (already claimed?)"
+    url = m.group(1).replace("\\/", "/")
+    if not url.startswith("http"):
+        url = urllib.parse.urljoin("https://agent.teleai.com.cn", url)
+    code, text = http("GET", url, h)
+    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {text[:200]}"
+
+
+def xiaohuanxiong():
+    # Since 2026-12-09 claiming needs in-client verification; heartbeat
+    # alone may no longer grant points. Kept as best-effort + balance log.
+    token = env("XIAOHUANXIONG_TOKEN")
+    if not token:
+        return "skip", "no XIAOHUANXIONG_TOKEN secret (xhx_token)"
+    h = {"Cookie": token if "=" in token else f"xhx_token={token}"}
+    code, text = http("POST",
+                      "https://xiaohuanxiong.com/api/web/auth/v1/devices_current_heartbeat",
+                      h, {})
+    print(f"  heartbeat HTTP {code}: {text[:200]}")
+    code2, text2 = http("GET", "https://xiaohuanxiong.com/api/web/points/v1/balance", h)
+    status = "ok" if ok_code(code) else "fail"
+    return status, (f"heartbeat HTTP {code}, balance HTTP {code2}: {text2[:160]} "
+                    "(claim may need manual verification in client)")
+
+
+# --- Placeholders: interface unconfirmed / not cloud-suitable ---
+
+def minimax_code():
+    # Reported sign-in API needs a client signature salt; not reproduced.
+    return generic("MiniMax Code", "MINIMAX_CHECKIN_URL", "MINIMAX_TOKEN")
+
+
+def officeace():
+    # Rotating one-time refresh token + V11 signing: not cloud-suitable.
+    return generic("OfficeAce", "OFFICEACE_CHECKIN_URL", "OFFICEACE_TOKEN")
+
+
+def epic():
+    # Weekly free games, not check-in points. Auto-claim needs browser
+    # automation + captcha handling and risks the account; manual only.
+    if env("EPIC_CHECKIN_URL") and env("EPIC_TOKEN"):
+        return generic("Epic", "EPIC_CHECKIN_URL", "EPIC_TOKEN")
+    return "skip", "manual only: claim weekly free game at store.epicgames.com"
+
+
+def kling():
+    # Daily inspiration is granted on first login; no known claim endpoint.
+    if env("KLING_CHECKIN_URL") and env("KLING_COOKIE"):
+        return generic("Kling", "KLING_CHECKIN_URL", "KLING_COOKIE", cookie=True)
+    return "skip", "no known claim interface; open Kling app/web daily to grant"
+
+
+MODULES = [
+    ("WorkBuddy", workbuddy),
+    ("Qoder", qoder),
+    ("Trae", trae),
+    ("华为 CodeArts 码道", codearts),
+    ("WPS 灵犀", wps_lingxi),
+    ("百度 DuMate", dumate),
+    ("星火 AStudio", astudio),
+    ("豆包", doubao),
+    ("天翼 TeleAgent", teleagent),
+    ("商汤小浣熊", xiaohuanxiong),
+    ("即梦/Seedance", jimeng),
+    ("MiniMax Code", minimax_code),
+    ("OfficeAce", officeace),
+    ("Epic 免费游戏", epic),
+    ("可灵 Kling", kling),
+]
+
+
+def main():
+    counts = {"ok": 0, "skip": 0, "fail": 0}
+    for name, fn in MODULES:
+        try:
+            status, msg = fn()
+        except Exception as e:  # one module must not break the rest
+            status, msg = "fail", f"exception: {e}"
+        counts[status] = counts.get(status, 0) + 1
+        print(f"[{status}] {name}: {msg}")
+    print(f"Summary: ok={counts['ok']} skip={counts['skip']} fail={counts['fail']} "
+          f"total={len(MODULES)}")
+    return 1 if counts["fail"] else 0
+
 
 if __name__ == "__main__":
-    ok = workbuddy() & qoder()
-    sys.exit(0 if ok else 1)
+    sys.exit(main())
