@@ -394,17 +394,35 @@ MODULES = [
 ]
 
 
+def bark_alert(failures):
+    key = env("BARK_KEY")
+    if not key or not failures:
+        return
+    import urllib.parse
+    title = urllib.parse.quote("签到失败提醒")
+    body = urllib.parse.quote("；".join(failures)[:500])
+    try:
+        http("GET", f"https://api.day.app/{key}/{title}/{body}?group=daily-checkin")
+        print("[bark] failure alert sent")
+    except Exception as e:
+        print(f"[bark] alert failed: {e}")
+
+
 def main():
     counts = {"ok": 0, "skip": 0, "fail": 0}
+    failures = []
     for name, fn in MODULES:
         try:
             status, msg = fn()
         except Exception as e:  # one module must not break the rest
             status, msg = "fail", f"exception: {e}"
         counts[status] = counts.get(status, 0) + 1
+        if status == "fail":
+            failures.append(f"{name}: {msg[:120]}")
         print(f"[{status}] {name}: {msg}")
     print(f"Summary: ok={counts['ok']} skip={counts['skip']} fail={counts['fail']} "
           f"total={len(MODULES)}")
+    bark_alert(failures)
     return 1 if counts["fail"] else 0
 
 
