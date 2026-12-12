@@ -1,7 +1,7 @@
 name: daily-checkin
 on:
   schedule:
-    - cron: "5 2 * * *"   # 10:05 Beijing time (Qoder refreshes at 10:00)
+    - cron: "5 2 * * *"  
   workflow_dispatch:
 jobs:
   checkin:
