@@ -91,6 +91,24 @@ def qoder():
     if not token:
         return "skip", "no QODER_TOKEN secret"
     base = env("QODER_BASE") or "https://openapi.qoder.com.cn"
+    if token.startswith("pt-"):  # PAT must be exchanged for a job token first
+        code, text = http("POST", f"{base}/api/v1/jobToken/exchange", {}, {"personal_token": token})
+        if code != 200:
+            return "fail", f"PAT exchange HTTP {code}: {text[:200]}"
+        doc = as_json(text) or {}
+        def find(d, keys):
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    if k in keys and isinstance(v, str) and v:
+                        return v
+                for v in d.values():
+                    r = find(v, keys)
+                    if r:
+                        return r
+            return None
+        token = find(doc, {"job_token", "jobToken", "access_token", "accessToken", "token"})
+        if not token:
+            return "fail", f"PAT exchange ok but no job token in response keys: {list(doc)[:10]}"
     h = {"Authorization": f"Bearer {token}", "Cosy-ClientType": "10"}
     code, text = http("GET", f"{base}/sash/api/v1/me/campaigns?forceRefresh=true", h)
     if code != 200:
