@@ -42,9 +42,9 @@ def http(method, url, headers=None, body=None, timeout=30):
     req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, r.read().decode("utf-8", "replace")[:2000]
+            return r.status, r.read().decode("utf-8", "replace")[:50000]
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")[:2000]
+        return e.code, e.read().decode("utf-8", "replace")[:50000]
     except Exception as e:  # network etc.
         return 0, str(e)
 
