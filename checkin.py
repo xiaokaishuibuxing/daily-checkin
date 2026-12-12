@@ -114,7 +114,7 @@ def qoder():
     if code != 200:
         return "fail", f"campaigns HTTP {code}: {text[:200]}"
     doc = as_json(text) or {}
-    items = doc.get("data", doc) if isinstance(doc, dict) else doc
+    items = doc.get("campaigns") or doc.get("data", doc) if isinstance(doc, dict) else doc
     if isinstance(items, dict):
         items = items.get("campaigns", [])
     if not isinstance(items, list):
@@ -128,7 +128,7 @@ def qoder():
             daily.append(it)
     if not daily:
         names = [str(it.get("title") or it.get("name") or it.get("campaignId") or "?")[:40] for it in items if isinstance(it, dict)]
-        return "skip", f"no daily-100 campaign; {len(items)} campaigns: {names[:8]}; raw: {text[:500]}"
+        return "skip", f"no daily-100 campaign; {len(items)} campaigns: {names[:8]}"
     results = []
     for it in daily:
         cid = it.get("campaignId") or it.get("campaign_id") or it.get("id")
