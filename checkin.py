@@ -128,7 +128,7 @@ def qoder():
             daily.append(it)
     if not daily:
         names = [str(it.get("title") or it.get("name") or it.get("campaignId") or "?")[:40] for it in items if isinstance(it, dict)]
-        return "skip", f"no daily-100 campaign; {len(items)} campaigns: {names[:8]}"
+        return "skip", f"no daily-100 campaign; {len(items)} campaigns: {names[:8]}; raw: {text[:500]}"
     results = []
     for it in daily:
         cid = it.get("campaignId") or it.get("campaign_id") or it.get("id")
