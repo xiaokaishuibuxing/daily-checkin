@@ -1,0 +1,18 @@
+name: daily-checkin
+on:
+  schedule:
+    - cron: "5 2 * * *"
+  workflow_dispatch:
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python checkin.py
+        env:
+          WORKBUDDY_TOKEN: ${{ secrets.WORKBUDDY_TOKEN }}
+          QODER_TOKEN: ${{ secrets.QODER_TOKEN }}
+          QODER_CHECKIN_URL: ${{ secrets.QODER_CHECKIN_URL }}
