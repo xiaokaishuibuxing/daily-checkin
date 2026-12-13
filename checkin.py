@@ -56,6 +56,32 @@ def as_json(text):
         return None
 
 
+def brief(text):
+    """Safe one-line summary of an API response for public Actions logs.
+
+    Keeps only status/code/message-style fields, redacts token-like
+    strings, emails and long digit runs, and truncates. Never returns
+    the raw response body.
+    """
+    data = as_json(text)
+    parts = []
+    if isinstance(data, dict):
+        for key in ("code", "status", "error_code", "message", "msg", "error"):
+            val = data.get(key)
+            if isinstance(val, (str, int)) and str(val).strip():
+                parts.append(f"{key}={val}")
+        if not parts:
+            parts.append("keys=" + ",".join(sorted(data.keys())[:8]))
+    elif isinstance(data, list):
+        parts.append(f"list[{len(data)}]")
+    else:
+        parts.append(f"non-json {len(text or '')}B")
+    out = " ".join(parts)
+    out = re.sub(r"[A-Za-z0-9_\-\.]{24,}", "[redacted]", out)
+    out = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "[email]", out)
+    out = re.sub(r"\d{7,}", "[num]", out)
+    return out[:120]
+
 def ok_code(code):
     return code in (200, 201, 400, 409)  # 400/409 often = already claimed
 
@@ -69,7 +95,7 @@ def generic(name, url_env, token_env, cookie=False):
         return "skip", f"interface unconfirmed; set {url_env} to enable"
     headers = {"Cookie": token} if cookie else {"Authorization": f"Bearer {token}"}
     code, text = http("POST", url, headers, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 # --- Modules with a reported real interface (pending token verification) ---
@@ -81,9 +107,9 @@ def workbuddy():
     base = env("WORKBUDDY_BASE") or "https://copilot.tencent.com"
     h = {"Authorization": f"Bearer {token}"}
     code, text = http("POST", f"{base}/v2/billing/meter/checkin-activity-status", h, {})
-    print(f"  status HTTP {code}: {text[:200]}")
+    print(f"  status HTTP {code}: {brief(text)}")
     code, text = http("POST", f"{base}/v2/billing/meter/daily-checkin", h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def qoder():
@@ -94,7 +120,7 @@ def qoder():
     if token.startswith("pt-"):  # PAT must be exchanged for a job token first
         code, text = http("POST", f"{base}/api/v1/jobToken/exchange", {}, {"personal_token": token})
         if code != 200:
-            return "fail", f"PAT exchange HTTP {code}: {text[:200]}"
+            return "fail", f"PAT exchange HTTP {code}: {brief(text)}"
         doc = as_json(text) or {}
         def find(d, keys):
             if isinstance(d, dict):
@@ -112,7 +138,7 @@ def qoder():
     h = {"Authorization": f"Bearer {token}", "Cosy-ClientType": "10"}
     code, text = http("GET", f"{base}/sash/api/v1/me/campaigns?forceRefresh=true", h)
     if code != 200:
-        return "fail", f"campaigns HTTP {code}: {text[:200]}"
+        return "fail", f"campaigns HTTP {code}: {brief(text)}"
     doc = as_json(text) or {}
     items = doc.get("campaigns") or doc.get("data", doc) if isinstance(doc, dict) else doc
     if isinstance(items, dict):
@@ -155,13 +181,13 @@ def trae():
     base = "https://api.trae.cn/trae/api/v2/ug/checkin_credits/"
     body = {"req_source": int(env("TRAE_REQ_SOURCE") or 1)}
     code, text = http("POST", base + "status", h, body)
-    print(f"  status HTTP {code}: {text[:200]}")
+    print(f"  status HTTP {code}: {brief(text)}")
     doc = as_json(text) or {}
     data = doc.get("data") or doc.get("Result") or doc
     if isinstance(data, dict) and data.get("checked_in") is True:
         return "ok", "already checked in"
     code, text = http("POST", base + "claim", h, body)
-    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {brief(text)}"
 
 
 def codearts():
@@ -201,7 +227,7 @@ def codearts():
 
     code, text = signed("GET", f"{prefix}/ops/delivery", {"channel": "IDE"})
     if code != 200:
-        return "fail", f"delivery HTTP {code}: {text[:200]}"
+        return "fail", f"delivery HTTP {code}: {brief(text)}"
     doc = as_json(text) or {}
     data = doc.get("data", doc)
     items = data.get("items") if isinstance(data, dict) else None
@@ -219,11 +245,11 @@ def codearts():
         code, text = signed("POST", f"{prefix}/ops/claim", payload={
             "campaignId": cid, "channel": "IDE",
             "idempotentKey": f"claim_{cid}_{int(time.time() * 1000)}"})
-        print(f"  claim HTTP {code}: {text[:200]}")
+        print(f"  claim HTTP {code}: {brief(text)}")
         if code != 200:
             return "fail", f"claim HTTP {code}"
     code, text = signed("POST", f"{prefix}/ops/confirm", payload={"campaignId": cid})
-    return ("ok" if code == 200 else "fail"), f"confirm HTTP {code}: {text[:200]}"
+    return ("ok" if code == 200 else "fail"), f"confirm HTTP {code}: {brief(text)}"
 
 
 def wps_lingxi():
@@ -234,7 +260,7 @@ def wps_lingxi():
     code, text = http("POST",
                       "https://lingxi.wps.cn/api/public/v1/tasks/daily_check_in/claim",
                       h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def dumate():
@@ -246,9 +272,9 @@ def dumate():
     h = {"Cookie": cookie, "csrftoken": csrf}
     base = "https://console.bce.baidu.com/api/dumate/points"
     code, text = http("GET", f"{base}/loginBonusInfo", h)
-    print(f"  info HTTP {code}: {text[:200]}")
+    print(f"  info HTTP {code}: {brief(text)}")
     code, text = http("POST", f"{base}/loginBonus", h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def astudio():
@@ -265,7 +291,7 @@ def astudio():
     base = "https://agent.xfyun.cn/xingchen-studio"
     code, text = http("GET", f"{base}/client-popups/pending", h)
     if code != 200:
-        return "fail", f"pending HTTP {code}: {text[:200]}"
+        return "fail", f"pending HTTP {code}: {brief(text)}"
     doc = as_json(text) or {}
     items = doc.get("data", doc) if isinstance(doc, dict) else doc
     if isinstance(items, dict):
@@ -293,7 +319,7 @@ def doubao():
     h = {"Cookie": cookie, "Referer": "https://www.doubao.com/"}
     code, text = http("POST", "https://www.doubao.com/alice/ug/campaign/landing/checkin",
                       h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def jimeng():
@@ -308,7 +334,7 @@ def jimeng():
     code, text = http(
         "POST", "https://jimeng.jianying.com/commerce/v1/benefits/credit_receive",
         h, {"time_zone": "Asia/Shanghai"})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def teleagent():
@@ -320,7 +346,7 @@ def teleagent():
             "/companyStore")
     code, text = http("GET", f"{base}/v3/checkDayTask?theme=light", h)
     if code != 200:
-        return "fail", f"checkDayTask HTTP {code}: {text[:200]}"
+        return "fail", f"checkDayTask HTTP {code}: {brief(text)}"
     m = re.search(r'"jump_?url"\s*:\s*"([^"]+)"', text)
     if not m:
         return "skip", "no claim jump_url in response (already claimed?)"
@@ -328,7 +354,7 @@ def teleagent():
     if not url.startswith("http"):
         url = urllib.parse.urljoin("https://agent.teleai.com.cn", url)
     code, text = http("GET", url, h)
-    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {text[:200]}"
+    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {brief(text)}"
 
 
 def xiaohuanxiong():
@@ -341,10 +367,10 @@ def xiaohuanxiong():
     code, text = http("POST",
                       "https://xiaohuanxiong.com/api/web/auth/v1/devices_current_heartbeat",
                       h, {})
-    print(f"  heartbeat HTTP {code}: {text[:200]}")
+    print(f"  heartbeat HTTP {code}: {brief(text)}")
     code2, text2 = http("GET", "https://xiaohuanxiong.com/api/web/points/v1/balance", h)
     status = "ok" if ok_code(code) else "fail"
-    return status, (f"heartbeat HTTP {code}, balance HTTP {code2}: {text2[:160]} "
+    return status, (f"heartbeat HTTP {code}, balance HTTP {code2}: {brief(text2)} "
                     "(claim may need manual verification in client)")
 
 
