@@ -312,14 +312,155 @@ def astudio():
     return ("ok" if done else "skip"), "; ".join(done) or "no completable popup"
 
 
+def _doubao_post(path, headers, body):
+    code, text = http("POST", "https://www.doubao.com" + path, headers, body)
+    data = as_json(text)
+    return code, data if isinstance(data, dict) else {}, text
+
+
+def _doubao_daily_tasks(payload, group):
+    """Collect tasks carrying a daily_checkin state, wherever nested."""
+    found = []
+
+    def walk(node, cur_group, depth=0):
+        if depth > 8 or not isinstance(node, dict):
+            return
+        cur_group = node.get("campaign_group_code") or node.get("campaign_code") or cur_group
+        for key in ("tasks", "campaigns", "milestones"):
+            rows = node.get(key)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                info = row.get("daily_checkin")
+                if not isinstance(info, dict) or not isinstance(info.get("checked_in_today"), bool):
+                    continue
+                item = row.get("campaign_code") or row.get("task_code") or row.get("code") or ""
+                reward = info.get("reward") if isinstance(info.get("reward"), dict) else {}
+                found.append({
+                    "item": item,
+                    "group": row.get("campaign_group_code") or cur_group,
+                    "checked": info["checked_in_today"],
+                    "points": reward.get("reward_amount"),
+                    "streak": info.get("continuous_days"),
+                })
+        for key in ("campaign_group",):
+            if isinstance(node.get(key), dict):
+                walk(node[key], cur_group, depth + 1)
+        groups = node.get("campaign_groups")
+        if isinstance(groups, list):
+            for child in groups:
+                walk(child, cur_group, depth + 1)
+
+    root = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    walk(root, group)
+    # de-duplicate by group+item
+    seen, out = set(), []
+    for t in found:
+        k = (t["group"], t["item"])
+        if k not in seen:
+            seen.add(k)
+            out.append(t)
+    return out
+
+
 def doubao():
+    """豆包工作每日签到: read state first, claim once, then re-read to confirm.
+
+    Never blind-POSTs the claim: an unconfirmed claim can consume the day's
+    quota on some accounts, so we only claim when the activity detail shows
+    a unique daily_checkin task that is not yet checked in today.
+    """
     cookie = env("DOUBAO_COOKIE")
     if not cookie:
         return "skip", "no DOUBAO_COOKIE secret"
-    h = {"Cookie": cookie, "Referer": "https://www.doubao.com/"}
-    code, text = http("POST", "https://www.doubao.com/alice/ug/campaign/landing/checkin",
-                      h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
+    if "sessionid" not in cookie:
+        return "fail", "DOUBAO_COOKIE missing sessionid/sessionid_ss"
+    h = {
+        "Cookie": cookie,
+        "Referer": "https://www.doubao.com/pc/agent-explore",
+        "Origin": "https://www.doubao.com",
+        # Activity page checks for the desktop-client UA marker.
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.33.5"),
+        "Agw-Js-Conv": "str",
+    }
+
+    def detail(group):
+        path = ("/alice/ug/campaign/v3/detail/" if group == "pc_incentive_task_mvp_v3"
+                else "/alice/ug/campaign/list/")
+        return _doubao_post(path, h, {"campaign_group_code": group})
+
+    code, launch, text = _doubao_post("/alice/user/launch", h, {})
+    if code != 200:
+        return "fail", f"launch HTTP {code}: {brief(text)}"
+    data = launch.get("data") if isinstance(launch.get("data"), dict) else {}
+    info = data.get("ug_campaign_info") if isinstance(data.get("ug_campaign_info"), dict) else {}
+    group = info.get("campaign_group_code") or ""
+    if not group:
+        return "skip", "no active 豆包工作 check-in campaign for this account"
+
+    code, payload, text = detail(group)
+    if code != 200:
+        return "fail", f"detail HTTP {code}: {brief(text)}"
+    tasks = _doubao_daily_tasks(payload, group)
+    if not tasks:
+        return "skip", "campaign has no daily_checkin task today"
+    if len(tasks) > 1:
+        return "fail", f"{len(tasks)} daily_checkin tasks; not claiming (ambiguous)"
+    task = tasks[0]
+    if task["checked"]:
+        return "ok", f"already checked in today (streak={task['streak']})"
+
+    # Build AgwCommonParam the way the official activity page does:
+    # plain JSON from cookie device fields, sent as a JSON string.
+    jar = {}
+    for part in cookie.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            jar[k.strip()] = v.strip()
+    device_id = jar.get("device_id") or jar.get("s_v_web_id") or ""
+    web_id = jar.get("s_v_web_id") or jar.get("web_id") or device_id
+    agw = {
+        "version_code": "0", "language": "zh", "device_platform": "web",
+        "doubao_device_platform": "web", "os": "windows",
+        "aid": 497858, "real_aid": 497858, "pkg_type": "web",
+        "device_id": device_id, "pc_version": "2.33.5",
+        "doubao_pc_version": "2.33.5", "web_id": web_id,
+        "tea_uuid": web_id, "region": "cn", "sys_region": "cn",
+        "samantha_web": 1, "web_platform": "web", "use-olympus-account": 1,
+    }
+    agw = {k: v for k, v in agw.items() if v not in ("", None)}
+    claim_body = {"scene": task["group"],
+                  "AgwCommonParam": json.dumps(agw, ensure_ascii=False,
+                                                separators=(",", ":"))}
+    code, receipt, text = _doubao_post(
+        "/alice/ug/campaign/landing/checkin", h, claim_body)
+    rdata = receipt.get("data") if isinstance(receipt.get("data"), dict) else {}
+    biz = rdata.get("biz_error") if isinstance(rdata.get("biz_error"), dict) else {}
+    biz_code = biz.get("code")
+    if biz_code == 710010702 or receipt.get("code") == 710010702:
+        return "fail", ("needs official activity-page SDK params (710010702); "
+                        "claim once in 豆包电脑版 today, not retrying")
+    if code != 200:
+        return "fail", f"claim HTTP {code}: {brief(text)}"
+
+    # Confirm by re-reading activity detail; receipt alone is not proof.
+    for delay in (0, 2, 4):
+        if delay:
+            time.sleep(delay)
+        c2, payload2, _ = detail(group)
+        if c2 != 200:
+            continue
+        tasks2 = _doubao_daily_tasks(payload2, group)
+        if len(tasks2) == 1 and tasks2[0]["checked"]:
+            pts = tasks2[0]["points"] or task["points"]
+            return "ok", f"checked in, +{pts} points (streak={tasks2[0]['streak']})"
+    if rdata.get("checked_in") is True:
+        return "ok", "claim accepted (checked_in=true); detail not yet updated"
+    return "fail", f"claim unconfirmed: {brief(text)}"
 
 
 def jimeng():
@@ -409,7 +550,7 @@ MODULES = [
     ("WPS 灵犀", wps_lingxi),
     ("百度 DuMate", dumate),
     ("星火 AStudio", astudio),
-    ("豆包", doubao),
+    ("豆包工作", doubao),
     ("天翼 TeleAgent", teleagent),
     ("商汤小浣熊", xiaohuanxiong),
     ("即梦/Seedance", jimeng),

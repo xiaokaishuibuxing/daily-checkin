@@ -18,7 +18,7 @@
 | WPS 灵犀 | 100 智点/天，连签第 7 天起 200 | `WPS_LINGXI_COOKIE` | 客户端 Cookies 库取 `wps_sid`（macOS `~/Library/Application Support/WPS 灵犀/Cookies`） | 可 | 待令牌验证 |
 | 百度 DuMate | 每日积分（活动口径不一） | `DUMATE_COOKIE` | 浏览器登录 console.bce.baidu.com 后复制含 `bce-sessionid`+`bce-user-info` 的 Cookie | 可 | 待令牌验证 |
 | 星火 AStudio | 每日登录积分 100/200/400 | `ASTUDIO_CREDENTIALS`（格式 `accountId,token,ssoSessionId`） | `~/.acode/acode/userdata/astron-session.json` 三个字段 | 可 | 待令牌验证 |
-| 豆包 | 天天领额度（报道 200/天，个人号） | `DOUBAO_COOKIE` | 网页版 doubao.com 登录后开发者工具复制 Cookie | 可（海外 IP 风控未知） | 待令牌验证 |
+| 豆包工作 | 每日签到积分（活动制，约 200/天，以活动页为准） | `DOUBAO_COOKIE` | 网页版 doubao.com 登录后，开发者工具 Network 复制完整 Cookie（须含 `sessionid` 或 `sessionid_ss`）。先读活动状态、已签不重复领、领取后回读确认；个别账号需官方活动页 SDK 参数时日志会提示需在豆包电脑版手点一次 | 可（海外 IP 风控未知） | 已实现安全流程，待令牌验证 |
 | 天翼 TeleAgent | 每日约 100 积分 | `TELEAGENT_OPERATION_TOKEN` | 浏览器登录后复制 `operationToken` Cookie，约 7 天过期需更新 | 勉强（每周换令牌） | 待令牌验证 |
 | 商汤小浣熊 | 每日 300 积分（标准模型） | `XIAOHUANXIONG_TOKEN` | 浏览器登录 xiaohuanxiong.com 复制 `xhx_token`。2026-12-09 起领取需客户端验证，心跳可能不够 | 不确定 | 待令牌验证 |
 | 即梦/Seedance | 即梦每日赠送积分（当天清零，Seedance 本身无签到） | `JIMENG_SESSIONID` | Chrome 登录 jimeng.jianying.com，开发者工具 Application→Cookies 复制 `sessionid`。裸调可能被签名/风控拦；积分当天不用就没了 | 不稳定 | 待令牌验证 |
