@@ -82,8 +82,17 @@ def brief(text):
     out = re.sub(r"\d{7,}", "[num]", out)
     return out[:120]
 
-def ok_code(code):
-    return code in (200, 201, 400, 409)  # 400/409 often = already claimed
+ALREADY = ("already", "已签", "已经签", "重复签", "已领取", "already claimed", "already checked")
+
+def ok_code(code, text=""):
+    # 2026-12-28 修复误报：400/409 不再无条件算成功，只有响应明说已签/已领取才算 ok，
+    # 其余 400/409（参数错、令牌失效等）记 fail，避免假成功掩盖真失败。
+    if code in (200, 201):
+        return True
+    if code in (400, 409):
+        t = (text or "").lower()
+        return any(k in t for k in ALREADY)
+    return False
 
 
 def generic(name, url_env, token_env, cookie=False):
@@ -95,7 +104,7 @@ def generic(name, url_env, token_env, cookie=False):
         return "skip", f"interface unconfirmed; set {url_env} to enable"
     headers = {"Cookie": token} if cookie else {"Authorization": f"Bearer {token}"}
     code, text = http("POST", url, headers, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 # --- Modules with a reported real interface (pending token verification) ---
@@ -109,7 +118,7 @@ def workbuddy():
     code, text = http("POST", f"{base}/v2/billing/meter/checkin-activity-status", h, {})
     print(f"  status HTTP {code}: {brief(text)}")
     code, text = http("POST", f"{base}/v2/billing/meter/daily-checkin", h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def qoder():
@@ -187,7 +196,7 @@ def trae():
     if isinstance(data, dict) and data.get("checked_in") is True:
         return "ok", "already checked in"
     code, text = http("POST", base + "claim", h, body)
-    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"claim HTTP {code}: {brief(text)}"
 
 
 def codearts():
@@ -260,7 +269,7 @@ def wps_lingxi():
     code, text = http("POST",
                       "https://lingxi.wps.cn/api/public/v1/tasks/daily_check_in/claim",
                       h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def dumate():
@@ -274,7 +283,7 @@ def dumate():
     code, text = http("GET", f"{base}/loginBonusInfo", h)
     print(f"  info HTTP {code}: {brief(text)}")
     code, text = http("POST", f"{base}/loginBonus", h, {})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def astudio():
@@ -475,7 +484,7 @@ def jimeng():
     code, text = http(
         "POST", "https://jimeng.jianying.com/commerce/v1/benefits/credit_receive",
         h, {"time_zone": "Asia/Shanghai"})
-    return ("ok" if ok_code(code) else "fail"), f"HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"HTTP {code}: {brief(text)}"
 
 
 def teleagent():
@@ -495,7 +504,7 @@ def teleagent():
     if not url.startswith("http"):
         url = urllib.parse.urljoin("https://agent.teleai.com.cn", url)
     code, text = http("GET", url, h)
-    return ("ok" if ok_code(code) else "fail"), f"claim HTTP {code}: {brief(text)}"
+    return ("ok" if ok_code(code, text) else "fail"), f"claim HTTP {code}: {brief(text)}"
 
 
 def xiaohuanxiong():
@@ -510,7 +519,7 @@ def xiaohuanxiong():
                       h, {})
     print(f"  heartbeat HTTP {code}: {brief(text)}")
     code2, text2 = http("GET", "https://xiaohuanxiong.com/api/web/points/v1/balance", h)
-    status = "ok" if ok_code(code) else "fail"
+    status = "ok" if ok_code(code, text) else "fail"
     return status, (f"heartbeat HTTP {code}, balance HTTP {code2}: {brief(text2)} "
                     "(claim may need manual verification in client)")
 
