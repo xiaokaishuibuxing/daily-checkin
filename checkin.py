@@ -175,7 +175,9 @@ def qoder():
             results.append("campaign without id")
             continue
         c, t = http("POST", f"{base}/sash/api/v1/me/campaigns/{cid}/claim", h, b"")
-        results.append(f"claim HTTP {c}: {t[:120]}")
+        results.append(f"claim HTTP {c}: {brief(t)}")
+        if not ok_code(c, t):
+            return "fail", "; ".join(results)
     return "ok", "; ".join(results)
 
 
